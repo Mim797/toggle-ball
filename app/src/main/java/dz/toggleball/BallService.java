@@ -1,6 +1,5 @@
 package dz.toggleball;
 
-import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -26,7 +25,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 
-public class BarService extends Service {
+public class BallService extends Service {
 
     WindowManager wm;
     View bar;
@@ -179,13 +178,13 @@ public class BarService extends Service {
             p.setColor(0xF2222222);
             canvas.drawRoundRect(new RectF(0, 0, w, h - 2), r, r, p);
 
-            p.setStrokeWidth(dp(1.5f));
+            p.setStrokeWidth(2);
             p.setColor(0x33FFFFFF);
             canvas.drawLine(w * 0.2f, h / 3f, w * 0.8f, h / 3f, p);
             canvas.drawLine(w * 0.2f, h * 2f / 3f, w * 0.8f, h * 2f / 3f, p);
 
             p.setColor(Color.WHITE);
-            p.setStrokeWidth(dp(2.2f));
+            p.setStrokeWidth(3f);
             p.setStyle(Paint.Style.STROKE);
 
             float cy1 = h / 6f, cy3 = h * 5f / 6f, cy2 = h / 2f;
@@ -197,10 +196,6 @@ public class BarService extends Service {
             canvas.drawLine(w / 2f - s, cy3, w / 2f + s, cy3, p);
 
             canvas.drawArc(new RectF(w / 2f - s, cy2 - s, w / 2f + s, cy2 + s), -60, 300, false, p);
-            p.setStyle(Paint.Style.FILL);
-            canvas.drawCircle(w / 2f, cy2 - s, dp(1), p);
         }
-
-        int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * 3f); }
     }
 }
