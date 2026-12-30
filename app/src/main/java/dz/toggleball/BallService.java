@@ -5,8 +5,8 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
-import android.app.usage.UsageEvents;
-import android.app.usage.UsageStatsManager;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -15,25 +15,27 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.IBinder;
-import android.view.GestureDetector;
+import android.os.PowerManager;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Toast;
 
-public class BallService extends Service {
+public class BarService extends Service {
 
     WindowManager wm;
-    View ball;
+    View bar;
     WindowManager.LayoutParams lp;
-    GestureDetector gd;
     SharedPreferences sp;
-    UsageStatsManager usm;
     float downX, downY;
     int startX, startY;
     boolean dragging;
+    long lastMidTap = 0;
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
@@ -45,7 +47,6 @@ public class BallService extends Service {
         super.onCreate();
         sp = getSharedPreferences("cfg", MODE_PRIVATE);
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
 
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -54,30 +55,24 @@ public class BallService extends Service {
             Notification n = new Notification.Builder(this, "ball")
                     .setSmallIcon(R.drawable.ic_ball)
                     .setContentTitle("الفقاعة خدامة")
-                    .setContentText("نقرة مزدوجة = فتح / غلق")
+                    .setContentText("نقرة مزدوجة = شاشة، + و − = الصوت")
                     .setOngoing(true)
                     .build();
             if (Build.VERSION.SDK_INT >= 34) startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             else startForeground(7, n);
         }
 
-        gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDoubleTap(MotionEvent e) { toggle(); return true; }
-        });
-
-        ball = new BubbleView(this);
-        int size = dp(54);
+        bar = new BarView(this);
+        int w = dp(44), h = dp(138);
         int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
-        lp = new WindowManager.LayoutParams(size, size, type,
+        lp = new WindowManager.LayoutParams(w, h, type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = dp(4);
-        lp.y = dp(200);
+        lp.x = dp(2);
+        lp.y = dp(220);
 
-        ball.setOnTouchListener((v, ev) -> {
-            gd.onTouchEvent(ev);
+        bar.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downX = ev.getRawX(); downY = ev.getRawY();
@@ -89,95 +84,123 @@ public class BallService extends Service {
                     if (dragging) {
                         lp.x = startX + Math.round(dx);
                         lp.y = startY + Math.round(dy);
-                        wm.updateViewLayout(ball, lp);
+                        wm.updateViewLayout(bar, lp);
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
+                    if (!dragging) handleTap(ev.getX(), ev.getY());
                     return true;
             }
             return false;
         });
 
-        try { wm.addView(ball, lp); } catch (Exception e) { }
+        try { wm.addView(bar, lp); } catch (Exception e) { }
     }
 
-    String topPackage() {
-        try {
+    void handleTap(float x, float y) {
+        float h = bar.getHeight();
+        if (y < h / 3f) {
+            volume(true);
+        } else if (y > h * 2f / 3f) {
+            volume(false);
+        } else {
             long now = System.currentTimeMillis();
-            UsageEvents ev = usm.queryEvents(now - 15000, now);
-            UsageEvents.Event e = new UsageEvents.Event();
-            String last = null;
-            while (ev != null && ev.hasNextEvent()) {
-                ev.getNextEvent(e);
-                if (e.getEventType() == 1) last = e.getPackageName();
+            if (now - lastMidTap < 450) {
+                lastMidTap = 0;
+                screenToggle();
+            } else {
+                lastMidTap = now;
             }
-            return last;
-        } catch (Exception ex) { return null; }
+        }
     }
 
-    void toggle() {
-        String target = sp.getString("pkg", null);
-        if (target == null) return;
-        String fg = topPackage();
-        boolean close;
-        if (fg != null) {
-            close = target.equals(fg);
+    void volume(boolean up) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            int dir = up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER;
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+        } catch (Exception e) { }
+    }
+
+    void screenToggle() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm.isInteractive()) {
+            lockScreen();
         } else {
-            close = sp.getBoolean("state", false);
+            wakeScreen();
         }
-        if (close) {
-            Intent home = new Intent(Intent.ACTION_MAIN);
-            home.addCategory(Intent.CATEGORY_HOME);
-            home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try { startActivity(home); } catch (Exception e) { }
-            try {
-                ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-                am.killBackgroundProcesses(target);
-            } catch (Exception e) { }
-            sp.edit().putBoolean("state", false).apply();
-        } else {
-            Intent li = getPackageManager().getLaunchIntentForPackage(target);
-            if (li != null) {
-                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                try { startActivity(li); } catch (Exception e) { }
+    }
+
+    void lockScreen() {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE);
+            ComponentName admin = new ComponentName(this, AdminReceiver.class);
+            if (dpm.isAdminActive(admin)) {
+                dpm.lockNow();
+            } else {
+                Toast.makeText(this, "فعّل إذن مدير الجهاز أول", Toast.LENGTH_SHORT).show();
             }
-            sp.edit().putBoolean("state", true).apply();
-        }
+        } catch (Exception e) { }
+    }
+
+    void wakeScreen() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE, "tb:screen");
+            wl.acquire(3000);
+            Intent i = new Intent(this, WakeActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(i);
+            wl.release();
+        } catch (Exception e) { }
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-        try { if (ball != null) wm.removeView(ball); } catch (Exception e) { }
+        try { if (bar != null) wm.removeView(bar); } catch (Exception e) { }
     }
 
-    class BubbleView extends View {
+    class BarView extends View {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        BubbleView(Context c) { super(c); }
+        BarView(Context c) { super(c); }
 
         @Override
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
-            float r = Math.min(w, h) / 2f;
-            float cx = w / 2f, cy = h / 2f;
+            float r = w / 2f;
 
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0x40000000);
-            canvas.drawCircle(cx, cy + r * 0.06f, r * 0.98f, p);
+            p.setColor(0x55000000);
+            canvas.drawRoundRect(new RectF(1, 2, w - 1, h), r, r, p);
 
-            p.setColor(0xF2E03131);
-            canvas.drawCircle(cx, cy, r * 0.96f, p);
+            p.setColor(0xF2222222);
+            canvas.drawRoundRect(new RectF(0, 0, w, h - 2), r, r, p);
 
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(r * 0.09f);
-            p.setColor(0xCCFFFFFF);
-            canvas.drawCircle(cx, cy, r * 0.76f, p);
+            p.setStrokeWidth(dp(1.5f));
+            p.setColor(0x33FFFFFF);
+            canvas.drawLine(w * 0.2f, h / 3f, w * 0.8f, h / 3f, p);
+            canvas.drawLine(w * 0.2f, h * 2f / 3f, w * 0.8f, h * 2f / 3f, p);
 
-            p.setStyle(Paint.Style.FILL);
             p.setColor(Color.WHITE);
-            float bw = r * 0.16f, bh = r * 0.62f;
-            canvas.drawRect(cx - r * 0.22f - bw / 2, cy - bh / 2, cx - r * 0.22f + bw / 2, cy + bh / 2, p);
-            canvas.drawRect(cx + r * 0.22f - bw / 2, cy - bh / 2, cx + r * 0.22f + bw / 2, cy + bh / 2, p);
+            p.setStrokeWidth(dp(2.2f));
+            p.setStyle(Paint.Style.STROKE);
+
+            float cy1 = h / 6f, cy3 = h * 5f / 6f, cy2 = h / 2f;
+            float s = w * 0.16f;
+
+            canvas.drawLine(w / 2f - s, cy1, w / 2f + s, cy1, p);
+            canvas.drawLine(w / 2f, cy1 - s, w / 2f, cy1 + s, p);
+
+            canvas.drawLine(w / 2f - s, cy3, w / 2f + s, cy3, p);
+
+            canvas.drawArc(new RectF(w / 2f - s, cy2 - s, w / 2f + s, cy2 + s), -60, 300, false, p);
+            p.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(w / 2f, cy2 - s, dp(1), p);
         }
+
+        int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * 3f); }
     }
 }
